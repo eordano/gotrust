@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WebSocket Example</title>
+  </head>
+  <body>
+    <h1>WebSocket Example</h1>
+    <input type="text" id="messageInput" placeholder="Enter a message" />
+    <button onclick="sendMessage()">Send</button>
+    <div id="messages"></div>
+
+    <script>
+      const socket = new WebSocket("ws://localhost:8080/ws");
+      const messagesDiv = document.getElementById("messages");
+
+      socket.onopen = function (e) {
+        console.log("Connected to WebSocket");
+        addMessage("Connected to WebSocket");
+      };
+
+      socket.onmessage = function (event) {
+        console.log("Message from server:", event.data);
+        addMessage("Server: " + event.data);
+      };
+
+      socket.onclose = function (event) {
+        if (event.wasClean) {
+          addMessage(
+            `Connection closed cleanly, code=${event.code} reason=${event.reason}`,
+          );
+        } else {
+          addMessage("Connection died");
+        }
+      };
+
+      socket.onerror = function (error) {
+        console.log("WebSocket Error:", error);
+        addMessage("WebSocket Error: " + error.message);
+      };
+
+      function sendMessage() {
+        const messageInput = document.getElementById("messageInput");
+        const message = messageInput.value;
+        socket.send(message);
+        addMessage("You: " + message);
+        messageInput.value = "";
+      }
+
+      function addMessage(message) {
+        const messageElement = document.createElement("p");
+        messageElement.textContent = message;
+        messagesDiv.appendChild(messageElement);
+      }
+    </script>
+  </body>
+</html>

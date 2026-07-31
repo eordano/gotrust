@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TrustNet WASM Demo</title>
+    <script src="wasm_exec.js"></script>
+    <script src="main.js"></script>
+  </head>
+  <body>
+    <h1>TrustNet WASM Demo</h1>
+    <div>
+      <label for="threshold">Trust Threshold:</label>
+      <input type="number" id="threshold" step="0.1" value="0.5" />
+    </div>
+    <div>
+      <label for="rootID">Root ID:</label>
+      <input type="text" id="rootID" value="a" />
+    </div>
+    <div>
+      <label for="assignments">Trust Assignments (JSON):</label>
+      <textarea id="assignments" rows="5" cols="50">
+[
+    {"Src": "a", "Dst": "b", "Weight": 0.8},
+    {"Src": "a", "Dst": "c", "Weight": 0.6},
+    {"Src": "b", "Dst": "d", "Weight": 0.7}
+]
+      </textarea>
+    </div>
+    <div>
+      <label for="distrusted">Distrusted Nodes (comma-separated):</label>
+      <input type="text" id="distrusted" />
+    </div>
+
+    <button onclick="runTrustNet()">Run TrustNet</button>
+    <button onclick="cleanUpTrustNet()">Clean Up</button>
+    <div id="result"></div>
+  </body>
+</html>
