@@ -930,3 +930,17 @@ tbody tr.is-distrusted td:first-child {
 a {
   color: var(--accent);
 }
+
+.ratio-note {
+  margin: -4px 0 14px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--plane);
+  border: 1px solid var(--hairline);
+  font-variant-numeric: tabular-nums;
+}
+
+.ratio-note.warn {
+  color: var(--danger);
+  border-color: var(--danger);
+}

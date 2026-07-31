@@ -43,8 +43,15 @@ func TrustWithLimit(source string, trustAssignments []TrustAssignment, initialEn
 	if initialEnergy <= 0 {
 		return nil, nil, 0, fmt.Errorf("trustnet: initial energy must be positive, got %v", initialEnergy)
 	}
-	if spreadingFactor <= 0 || spreadingFactor > 1 {
-		return nil, nil, 0, fmt.Errorf("trustnet: spreading factor must be in (0, 1], got %v", spreadingFactor)
+	// The interval is open at 1 on purpose. Each node accrues (1-d) of its
+	// incoming energy, so at d = 1 nobody retains anything: the energy
+	// circulates forever and every rank converges to zero. That is a valid
+	// reading of the paper's [0,1] range but a useless ranking, and silently
+	// returning all zeros is worse than refusing.
+	if spreadingFactor <= 0 || spreadingFactor >= 1 {
+		return nil, nil, 0, fmt.Errorf(
+			"trustnet: spreading factor must be in (0, 1), got %v; at 1 no node retains any trust and every rank is 0",
+			spreadingFactor)
 	}
 	if threshold < 0 {
 		return nil, nil, 0, fmt.Errorf("trustnet: convergence threshold must not be negative, got %v", threshold)

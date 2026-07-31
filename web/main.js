@@ -26,16 +26,18 @@ const PARAMS = [
     note: "The pool injected at the trust source. Ziegler &amp; Lausen suggest 200.",
   },
   {
+    // Capped below 1: at exactly 1 no participant retains any trust and every
+    // rank collapses to zero, so the library rejects it.
     id: "spread",
     label: "Spreading factor",
-    min: 0.05, max: 1, step: 0.05, value: 0.85, digits: 2,
+    min: 0.05, max: 0.95, step: 0.05, value: 0.85, digits: 2,
     note: "The share each participant passes on; they keep the rest. Lower values keep trust close to the source.",
   },
   {
     id: "conv",
     label: "Convergence threshold",
     min: 0.0001, max: 1, step: 0.0001, value: 0.01, digits: 4,
-    note: "Iteration stops once no rank moves by more than this.",
+    note: "Iteration stops once no rank moves by more than this. It is an absolute amount, so what matters is its size relative to the energy pool.",
   },
   {
     id: "thresh",
@@ -690,6 +692,22 @@ function syncParamOutputs() {
   for (const p of PARAMS) {
     el(`${p.id}-out`).textContent = (+el(p.id).value).toFixed(p.digits);
   }
+
+  // Propagation is exactly linear in the energy, so the pool is only a choice
+  // of units. What actually decides how far the iteration runs — and therefore
+  // how accurate the shares are — is energy divided by the threshold. Showing
+  // the ratio keeps that coupling from being invisible.
+  const ratio = +el("energy").value / +el("conv").value;
+  const note = el("ratio-note");
+  if (!note) return;
+
+  let verdict;
+  if (ratio >= 10000) verdict = "shares settle to within ~0.1%";
+  else if (ratio >= 1000) verdict = "shares settle to within ~1%";
+  else verdict = "stops early — shares can be several % off";
+
+  note.textContent = `energy ÷ threshold = ${Math.round(ratio).toLocaleString()} · ${verdict}`;
+  note.classList.toggle("warn", ratio < 1000);
 }
 
 /* ------------------------------------------------------------- pipeline --- */
