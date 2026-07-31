@@ -1,3 +1,8 @@
+/* Copyright (C) 2026 Esteban Ordano
+ * Copyright (C) 2020 Alexander Cobleigh — original TrustNet implementation
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
 /* Appleseed trust propagation — tutorial and visualisation.
  *
  * All ranking is done by the Go library compiled to WebAssembly; nothing here

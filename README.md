@@ -204,9 +204,18 @@ This is a Go port of **TrustNet** by Alexander Cobleigh (cblgh), from the 2020
 Lund University thesis *TrustNet: Trust-based Moderation*. The API shape and
 several function names carry over directly from the original.
 
-**The original is AGPL-3.0-or-later, and this repository currently has no
-LICENSE file.** A derivative of an AGPL work inherits those terms; that needs
-resolving before the code is distributed.
+Because a derivative of an AGPL work inherits its terms, this repository is
+licensed **AGPL-3.0-or-later** — the full text is in [LICENSE](LICENSE), and
+every source file carries an SPDX identifier.
+
+Copyright © 2026 Esteban Ordano. Original TrustNet implementation copyright
+© 2020 Alexander Cobleigh.
+
+One obligation is easy to miss: **§13 requires that anyone interacting with the
+program over a network be offered its corresponding source.** The demo is
+served over the web, so its header carries a *Source* link. Keep that link
+working — and pointing at the actual deployed revision — if you fork or
+redeploy it.
 
 Correctness is checked against the source material:
 `pkg/trustnet/appleseed_paper_test.go` reproduces the trust ranks published in

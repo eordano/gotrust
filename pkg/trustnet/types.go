@@ -1,3 +1,8 @@
+// Copyright (C) 2026 Esteban Ordano
+// Copyright (C) 2020 Alexander Cobleigh — original TrustNet implementation
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package trustnet
 
 // TrustNet represents the main structure for trust network computations
