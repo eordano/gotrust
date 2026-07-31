@@ -53,9 +53,27 @@ decides.
 | --- | --- |
 | `pkg/trustnet` | The library: graph, Appleseed propagation, cluster-based selection |
 | `wasm/trustnet` | `syscall/js` bindings exposing the library to the browser |
-| `web/` | Demo pages for the wasm build |
+| `web/` | The interactive demo — a three-step tutorial, then the graph, both trust matrices, and an about page |
 | `cmd/server` | WebSocket server — scaffolding, see *Status* below |
+| `.github/` | Pages workflow, and the script that verifies the built artifact |
 | `*.nix` | Flake providing both packages and a dev shell |
+
+## The demo
+
+The demo opens as a short tutorial: name the participants, fill in who trusts
+whom, choose the propagation parameters, and it drops you into the live view.
+From there the graph is laid out as concentric rings of hop distance from the
+trust source — which is what Appleseed's energy decay is measured against — and
+two matrices sit below it:
+
+- **Assigned trust**, editable, with the cells anyone explicitly set highlighted.
+  The diagonal shows the identity but is never fed to Appleseed: a self-edge
+  would siphon off a share of that participant's outgoing energy.
+- **Derived peer-to-peer trust**, one Appleseed pass per participant as their
+  own trust source, so you can read every subjective viewpoint at once.
+
+Rows whose graph turns out to be first-order are marked, because those bypass
+Appleseed and report raw edge weights on a different scale.
 
 ## Usage
 
@@ -126,12 +144,34 @@ compiled the module, so it is copied at build time rather than committed. On
 Go 1.24 and later it lives in `lib/wasm/`; older toolchains put it in
 `misc/wasm/`.
 
-The wasm bindings register four functions on `globalThis`:
-`createTrustNet(threshold)` returns an instance handle, `loadTrustNet(handle,
-rootID, assignments, distrusted)` returns `true` or an error string,
-`getMostTrusted(handle)` returns an array, and `deleteTrustNet(handle)`
-releases the instance. Instances are held in a map on the Go side, so
-`deleteTrustNet` is required to avoid leaking them.
+The wasm bindings register these on `globalThis`:
+
+| Function | Returns |
+| --- | --- |
+| `createTrustNet(threshold)` | instance handle |
+| `createTrustNetWithOpts({threshold, initialEnergy, spreadingFactor, convergence, maxIterations})` | instance handle; omitted fields take the library defaults |
+| `loadTrustNet(handle, rootID, assignments, distrusted)` | `true`, or an error string |
+| `getMostTrusted(handle)` | array of ids, highest first |
+| `getRankings(handle)` | object of id → rank |
+| `getAllTrusted(handle)` | array including the root |
+| `isFirstOrder(handle)` | boolean |
+| `deleteTrustNet(handle)` | `true` |
+
+Instances are held in a map on the Go side, so `deleteTrustNet` is required to
+avoid leaking them; calling anything with a released handle returns an error
+string rather than silently reusing it.
+
+## Publishing
+
+`.github/workflows/pages.yml` builds the wasm target, assembles `web/` plus
+`wasm_exec.js` into a `site/` directory, and deploys it to GitHub Pages on every
+push to `main`. All asset paths are relative, so it works from a project
+subpath.
+
+The workflow gates the deploy on `go test`, `go vet`, and
+`.github/scripts/check-wasm.js`, which loads the assembled artifact under Node
+and checks that the bindings register and that the ranks still match the values
+published in the thesis. A broken build does not reach the site.
 
 ## Performance
 
@@ -157,6 +197,22 @@ work. Specifically:
 - **There is no persistence, no incremental update, and no concurrency
   control.** `Load` recomputes from scratch, and a `TrustNet` must not be used
   from multiple goroutines while loading.
+
+## Provenance and licensing
+
+This is a Go port of **TrustNet** by Alexander Cobleigh (cblgh), from the 2020
+Lund University thesis *TrustNet: Trust-based Moderation*. The API shape and
+several function names carry over directly from the original.
+
+**The original is AGPL-3.0-or-later, and this repository currently has no
+LICENSE file.** A derivative of an AGPL work inherits those terms; that needs
+resolving before the code is distributed.
+
+Correctness is checked against the source material:
+`pkg/trustnet/appleseed_paper_test.go` reproduces the trust ranks published in
+the thesis (Table 6.3) to within 1e-9, and asserts the energy-conservation
+invariant the thesis recommends as a bug check — after convergence the ranks
+must sum back to the initial energy, minus only the convergence residue.
 
 ## References
 

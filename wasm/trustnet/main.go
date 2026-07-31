@@ -14,12 +14,97 @@ var (
 )
 
 func main() {
-	c := make(chan struct{}, 0)
+	c := make(chan struct{})
 	js.Global().Set("createTrustNet", js.FuncOf(createTrustNet))
+	js.Global().Set("createTrustNetWithOpts", js.FuncOf(createTrustNetWithOpts))
 	js.Global().Set("loadTrustNet", js.FuncOf(loadTrustNet))
 	js.Global().Set("getMostTrusted", js.FuncOf(getMostTrusted))
+	js.Global().Set("getRankings", js.FuncOf(getRankings))
+	js.Global().Set("getAllTrusted", js.FuncOf(getAllTrusted))
+	js.Global().Set("isFirstOrder", js.FuncOf(isFirstOrder))
 	js.Global().Set("deleteTrustNet", js.FuncOf(deleteTrustNet))
 	<-c
+}
+
+// createTrustNetWithOpts exposes the full Appleseed parameter set. Fields left
+// out of the object fall back to the library defaults.
+func createTrustNetWithOpts(this js.Value, args []js.Value) interface{} {
+	o := args[0]
+	opts := trustnet.TrustNetOpts{}
+
+	if v := o.Get("threshold"); !v.IsUndefined() && !v.IsNull() {
+		opts.Threshold = v.Float()
+	}
+	if v := o.Get("initialEnergy"); !v.IsUndefined() && !v.IsNull() {
+		opts.InitialEnergy = v.Float()
+	}
+	if v := o.Get("spreadingFactor"); !v.IsUndefined() && !v.IsNull() {
+		opts.SpreadingFactor = v.Float()
+	}
+	if v := o.Get("convergence"); !v.IsUndefined() && !v.IsNull() {
+		opts.Convergence = v.Float()
+	}
+	if v := o.Get("maxIterations"); !v.IsUndefined() && !v.IsNull() {
+		opts.MaxIterations = v.Int()
+	}
+
+	return js.ValueOf(register(trustnet.NewTrustNet(opts)))
+}
+
+func register(tn *trustnet.TrustNet) string {
+	mutex.Lock()
+	defer mutex.Unlock()
+	instanceID := fmt.Sprintf("trustnet_%d", instanceCounter)
+	trustNetInstances[instanceID] = tn
+	instanceCounter++
+	return instanceID
+}
+
+func lookup(args []js.Value) (*trustnet.TrustNet, bool) {
+	mutex.Lock()
+	defer mutex.Unlock()
+	tn, ok := trustNetInstances[args[0].String()]
+	return tn, ok
+}
+
+// getRankings returns every non-zero trust rank as an id -> rank object. The
+// visualisation needs the magnitudes, not just the selected set.
+func getRankings(this js.Value, args []js.Value) interface{} {
+	tn, ok := lookup(args)
+	if !ok {
+		return js.ValueOf("Error: TrustNet instance not found")
+	}
+	out := js.Global().Get("Object").New()
+	for id, rank := range tn.GetRankings() {
+		out.Set(id, rank)
+	}
+	return out
+}
+
+func getAllTrusted(this js.Value, args []js.Value) interface{} {
+	tn, ok := lookup(args)
+	if !ok {
+		return js.ValueOf("Error: TrustNet instance not found")
+	}
+	return toJSArray(tn.GetAllTrusted())
+}
+
+// isFirstOrder reports whether the graph reduced to direct edges from the root,
+// in which case Appleseed is skipped and the edge weights are the ranking.
+func isFirstOrder(this js.Value, args []js.Value) interface{} {
+	tn, ok := lookup(args)
+	if !ok {
+		return js.ValueOf("Error: TrustNet instance not found")
+	}
+	return js.ValueOf(tn.IsFirstOrder)
+}
+
+func toJSArray(items []string) js.Value {
+	arr := js.Global().Get("Array").New(len(items))
+	for i, v := range items {
+		arr.SetIndex(i, v)
+	}
+	return arr
 }
 
 func createTrustNet(this js.Value, args []js.Value) interface{} {

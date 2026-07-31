@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>About — Appleseed trust propagation</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="app reading">
+      <header class="masthead">
+        <div>
+          <h1>About</h1>
+          <p class="sub">
+            How the metric works, and where it comes from.
+          </p>
+        </div>
+        <nav class="masthead-nav">
+          <a class="btn" href="index.html">Back to the graph</a>
+        </nav>
+      </header>
+
+      <article class="panel prose long">
+        <h3>What Appleseed computes</h3>
+        <p>
+          Appleseed is a <em>local group</em> trust metric. It does not produce a
+          global reputation score; it answers one participant's question — given
+          who I trust directly, and who they trust in turn, who should I trust?
+          Every participant is their own trust source, and each gets a different
+          answer from the same graph.
+        </p>
+
+        <h3>How propagation works</h3>
+        <p>
+          A finite pool of energy is injected at the trust source and flows along
+          the weighted edges. Each node keeps a <em>1 − d</em> share of what
+          reaches it as its trust rank and passes the remaining <em>d</em> on,
+          split in proportion to its outgoing edge weights. The source itself
+          pools nothing and forwards everything.
+        </p>
+        <p>
+          Because energy is split by <em>relative</em> outgoing weight, a node
+          that vouches for one peer hands that peer everything it received, while
+          a node that vouches for six splits the same amount six ways. Appleseed
+          therefore rewards selectivity: participants who assign trust sparingly
+          carry more weight per assignment than participants who assign it
+          freely.
+        </p>
+
+        <h3>Back-propagating edges</h3>
+        <p>
+          Every newly reached node gains a virtual edge of weight 1 pointing back
+          at the trust source. Without it, a node with a single low-weight
+          outgoing edge would hand its entire share to that one successor,
+          letting a barely-trusted peer outrank well-trusted ones. The back edge
+          gives each node somewhere to shed energy, bounds the amount in
+          circulation, and is what lets the iteration converge. It also means
+          distance costs: the farther a node sits from the source, the more back
+          edges have siphoned energy on the way.
+        </p>
+
+        <h3>The spreading factor</h3>
+        <p>
+          <em>d</em> controls how far trust reaches. Ziegler and Lausen recommend
+          0.85 and observe that
+          <q>low values for d favor trust proximity to the source of trust
+          injection</q> — turn it down and the ranking concentrates on immediate
+          neighbours; turn it up and distant nodes stay in contention.
+        </p>
+
+        <h3>Energy conservation as a bug check</h3>
+        <p>
+          After convergence the produced ranks should sum back to the initial
+          energy, since nothing is lost along the way. The shortfall shown on the
+          main page is only the residue left when iteration stops at the
+          convergence threshold. Cobleigh points out that this makes a cheap
+          correctness test: if the ranks do not add up, there is a bug. This
+          implementation is checked against it, and against the ranks published
+          in the thesis for its Fig. 6.3 graph.
+        </p>
+
+        <h3>From ranks to a decision</h3>
+        <p>
+          A list of floating-point numbers is not yet an answer. Appleseed leaves
+          the choice of cutoff to the application, which the thesis identifies as
+          its biggest practical gap and the reason TrustNet exists. TrustNet's
+          answer is a ranking strategy: cluster the scores into three groups with
+          one-dimensional k-means, discard the lowest group, and merge the
+          remaining two into the trusted set. That adapts the cutoff to the shape
+          of each distribution instead of fixing a threshold in advance.
+        </p>
+
+        <h3>Distrust</h3>
+        <p>
+          Distrust here is one-step and subjective: a participant simply ignores
+          the assignments issued by anyone they distrust. Distrust is not itself
+          propagated. Marking someone distrusted therefore removes their opinions
+          from the graph, not merely their score — which is why distrusting a
+          node can also drop the peers only that node vouched for.
+        </p>
+
+        <h3>Credits</h3>
+        <p>
+          The metric is by <strong>Cai-Nicolas Ziegler</strong> and
+          <strong>Georg Lausen</strong>, <em>Propagation Models for Trust and
+          Distrust in Social Networks</em> (Information Systems Frontiers, 2005),
+          developed from their 2004 paper introducing Appleseed.
+        </p>
+        <p>
+          This library is a Go port of <strong>TrustNet</strong> by
+          <strong>Alexander Cobleigh</strong> (cblgh), from the 2020 Lund
+          University master's thesis
+          <em>TrustNet: Trust-based Moderation — Using Distributed Chat Systems
+          for Transitive Trust Propagation</em>. TrustNet contributes the trust
+          areas, the one-step distrust model, and the cluster-based ranking
+          strategy layered on top of Appleseed.
+        </p>
+        <ul class="links">
+          <li>
+            <a href="https://github.com/cblgh/trustnet">github.com/cblgh/trustnet</a>
+            — the original JavaScript implementation, AGPL-3.0-or-later
+          </li>
+          <li>
+            <a href="https://cblgh.org/trustnet/">cblgh.org/trustnet</a>
+            — project page and thesis
+          </li>
+          <li>
+            <a href="https://link.springer.com/article/10.1007/s10796-005-4807-3">
+              Ziegler &amp; Lausen (2005)</a
+            >
+            — the Appleseed paper
+          </li>
+        </ul>
+        <p class="note">
+          The Go port carries over the original's API shape and function names.
+          Anything derived from an AGPL-3.0-or-later work inherits those terms.
+        </p>
+      </article>
+    </div>
+  </body>
+</html>

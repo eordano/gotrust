@@ -3,37 +3,235 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>TrustNet WASM Demo</title>
+    <title>Appleseed — trust propagation</title>
+    <link rel="stylesheet" href="style.css" />
     <script src="wasm_exec.js"></script>
-    <script src="main.js"></script>
+    <script src="main.js" defer></script>
   </head>
   <body>
-    <h1>TrustNet WASM Demo</h1>
-    <div>
-      <label for="threshold">Trust Threshold:</label>
-      <input type="number" id="threshold" step="0.1" value="0.5" />
-    </div>
-    <div>
-      <label for="rootID">Root ID:</label>
-      <input type="text" id="rootID" value="a" />
-    </div>
-    <div>
-      <label for="assignments">Trust Assignments (JSON):</label>
-      <textarea id="assignments" rows="5" cols="50">
-[
-    {"Src": "a", "Dst": "b", "Weight": 0.8},
-    {"Src": "a", "Dst": "c", "Weight": 0.6},
-    {"Src": "b", "Dst": "d", "Weight": 0.7}
-]
-      </textarea>
-    </div>
-    <div>
-      <label for="distrusted">Distrusted Nodes (comma-separated):</label>
-      <input type="text" id="distrusted" />
-    </div>
+    <div class="app">
+      <header class="masthead">
+        <div>
+          <h1>Appleseed</h1>
+          <p class="sub">
+            Local group trust propagation over a weighted, directed graph.
+            Computed in WebAssembly by <code>pkg/trustnet</code>.
+          </p>
+        </div>
+        <nav class="masthead-nav">
+          <button id="restart" class="btn" type="button" hidden>
+            Restart tutorial
+          </button>
+          <a class="btn" href="about.html">About</a>
+          <button id="theme-toggle" class="btn" type="button">
+            <span data-theme-label>Dark</span>
+          </button>
+        </nav>
+      </header>
 
-    <button onclick="runTrustNet()">Run TrustNet</button>
-    <button onclick="cleanUpTrustNet()">Clean Up</button>
-    <div id="result"></div>
+      <div id="boot" class="boot" role="status">Loading WebAssembly…</div>
+
+      <!-- ============================ wizard ============================ -->
+      <section id="wizard" class="wizard panel" hidden>
+        <ol class="steps" id="steps">
+          <li data-step="1"><span class="step-n">1</span> Participants</li>
+          <li data-step="2"><span class="step-n">2</span> Who trusts whom</li>
+          <li data-step="3"><span class="step-n">3</span> Parameters</li>
+        </ol>
+
+        <!-- step 1 -->
+        <div class="step-body" data-panel="1">
+          <h3>Who is in the group?</h3>
+          <p class="lede">
+            Appleseed works out how much one participant should trust every
+            other, given the trust they have each assigned directly. Start by
+            naming the group — the names are prefilled alphabetically, and you
+            can change any of them.
+          </p>
+
+          <div class="field count-field">
+            <label for="count">
+              Participants <span class="mono" id="count-out"></span>
+            </label>
+            <input type="range" id="count" min="3" max="12" step="1" />
+          </div>
+
+          <div class="names-grid" id="names"></div>
+        </div>
+
+        <!-- step 2 -->
+        <div class="step-body" data-panel="2" hidden>
+          <h3>Who trusts whom, and how much?</h3>
+          <p class="lede">
+            Read a row as “this person trusts…”. A value from 0 to 1 is how much
+            the row's participant trusts the column's; blank or 0 means they
+            never said anything about them. These direct assignments are the
+            only input Appleseed gets — everything else is derived.
+          </p>
+          <div class="matrix-scroll">
+            <table id="wizard-matrix"></table>
+          </div>
+          <p class="note matrix-foot">
+            The diagonal is the identity — everyone trusts themselves fully. It
+            is shown for completeness but never handed to Appleseed: a self-edge
+            would siphon off a share of that participant's outgoing energy and
+            skew every rank downstream.
+          </p>
+        </div>
+
+        <!-- step 3 -->
+        <div class="step-body" data-panel="3" hidden>
+          <h3>How should trust spread?</h3>
+          <p class="lede">
+            These are Appleseed's four knobs. The defaults are the values
+            Ziegler and Lausen recommend; you can keep adjusting them once the
+            graph is up.
+          </p>
+          <div id="param-block" class="param-block"></div>
+        </div>
+
+        <footer class="wizard-nav">
+          <button id="wiz-back" class="btn" type="button">Back</button>
+          <span class="wiz-hint" id="wiz-hint"></span>
+          <button id="wiz-next" class="btn primary" type="button">Next</button>
+        </footer>
+      </section>
+
+      <!-- ============================= app ============================== -->
+      <main class="layout" id="main" hidden>
+        <section class="panel canvas-panel">
+          <div class="panel-head">
+            <h2>Trust graph</h2>
+            <div class="legend">
+              <span class="legend-item">
+                <svg width="14" height="14" aria-hidden="true">
+                  <circle cx="7" cy="7" r="5" class="lg-root" />
+                </svg>
+                Trust source
+              </span>
+              <span class="legend-item">
+                <svg width="32" height="14" aria-hidden="true">
+                  <circle cx="6" cy="7" r="3.5" class="lg-low" />
+                  <circle cx="23" cy="7" r="6" class="lg-high" />
+                </svg>
+                Trust rank
+              </span>
+              <span class="legend-item">
+                <svg width="14" height="14" aria-hidden="true">
+                  <circle cx="7" cy="7" r="4.5" class="lg-sel" />
+                </svg>
+                Most trusted
+              </span>
+              <span class="legend-item">
+                <svg width="14" height="14" aria-hidden="true">
+                  <circle cx="7" cy="7" r="4.5" class="lg-dis" />
+                </svg>
+                Distrusted
+              </span>
+            </div>
+          </div>
+          <div class="canvas-wrap">
+            <svg id="graph" role="img" aria-label="Trust graph"></svg>
+            <p class="hint">Click a participant to distrust them · drag to rearrange</p>
+          </div>
+          <div id="tooltip" class="tooltip" hidden></div>
+        </section>
+
+        <section class="panel controls-panel">
+          <div class="panel-head"><h2>Parameters</h2></div>
+
+          <div class="field">
+            <label for="root">Trust source</label>
+            <select id="root"></select>
+          </div>
+
+          <div id="param-slot"></div>
+
+          <div class="energy-box">
+            <div class="energy-head">
+              <span>Energy distributed</span>
+              <span class="mono" id="energy-frac"></span>
+            </div>
+            <div class="meter">
+              <div class="meter-fill" id="energy-bar"></div>
+            </div>
+            <p class="note" id="energy-note"></p>
+          </div>
+
+          <div class="status-row">
+            <span class="pill" id="pill-order"></span>
+            <span class="pill" id="pill-nodes"></span>
+            <button id="reset" class="btn ghost" type="button">
+              Reset distrust
+            </button>
+          </div>
+        </section>
+
+        <section class="panel table-panel">
+          <div class="panel-head">
+            <h2>Rankings</h2>
+            <span class="note" id="table-note"></span>
+          </div>
+          <div class="table-scroll">
+            <table id="ranks">
+              <thead>
+                <tr>
+                  <th scope="col">Participant</th>
+                  <th scope="col" class="num">Trust rank</th>
+                  <th scope="col">State</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel matrix-panel">
+          <div class="panel-head">
+            <h2>1 · Assigned trust</h2>
+            <div class="matrix-actions">
+              <span class="legend-item">
+                <span class="chip chip-set"></span> explicitly assigned
+              </span>
+              <button id="add-node" class="btn" type="button">
+                Add participant
+              </button>
+            </div>
+          </div>
+          <p class="note matrix-intro">
+            What each participant decided directly: the value in row&nbsp;<em>r</em>,
+            column&nbsp;<em>c</em> is how much <em>r</em> trusts <em>c</em>. Edit any
+            cell; 0 or blank means no assignment.
+          </p>
+          <div class="matrix-scroll">
+            <table id="matrix"></table>
+          </div>
+          <p class="note matrix-foot">
+            The diagonal is the identity — everyone trusts themselves fully. It
+            is shown for completeness but never handed to Appleseed: a self-edge
+            would siphon off a share of that participant's outgoing energy and
+            skew every rank downstream.
+          </p>
+        </section>
+
+        <section class="panel derived-panel">
+          <div class="panel-head">
+            <h2>2 · Derived peer-to-peer trust</h2>
+            <span class="note" id="derived-note"></span>
+          </div>
+          <p class="note matrix-intro">
+            What propagation produces: Appleseed run once per participant, each
+            as their own trust source. Row&nbsp;<em>r</em>, column&nbsp;<em>c</em> is
+            the rank <em>c</em> earns from <em>r</em>'s point of view — including
+            peers <em>r</em> never assigned anything to. Every row redistributes
+            the same energy pool.
+          </p>
+          <div class="matrix-scroll">
+            <table id="derived"></table>
+          </div>
+          <p class="note matrix-foot" id="derived-foot"></p>
+        </section>
+      </main>
+    </div>
   </body>
 </html>

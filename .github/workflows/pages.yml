@@ -1,0 +1,87 @@
+name: Publish demo to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# GITHUB_TOKEN needs pages:write and id-token:write for the deploy step;
+# contents stays read-only because nothing is pushed back to the repo.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Let a running deploy finish rather than cancelling it midway, but keep only
+# one queued behind it.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The demo is only worth publishing if the library behind it is correct;
+      # this includes the check against the ranks published in the thesis.
+      - name: Test
+        run: go test ./pkg/...
+
+      - name: Vet
+        run: go vet ./pkg/... ./cmd/...
+
+      - name: Build WebAssembly
+        env:
+          GOOS: js
+          GOARCH: wasm
+        run: |
+          mkdir -p site
+          go build -trimpath -ldflags="-s -w" -o site/main.wasm ./wasm/trustnet
+
+      - name: Assemble site
+        run: |
+          cp web/index.html web/about.html web/main.js web/style.css site/
+
+          # wasm_exec.js ships with the toolchain and must match the compiler
+          # that produced main.wasm. Go 1.24 moved it from misc/ to lib/.
+          goroot="$(go env GOROOT)"
+          if [ -f "$goroot/lib/wasm/wasm_exec.js" ]; then
+            cp "$goroot/lib/wasm/wasm_exec.js" site/
+          elif [ -f "$goroot/misc/wasm/wasm_exec.js" ]; then
+            cp "$goroot/misc/wasm/wasm_exec.js" site/
+          else
+            echo "::error::wasm_exec.js not found under $goroot"
+            exit 1
+          fi
+
+          # Pages runs Jekyll by default, which would drop files it does not
+          # recognise. This opts the whole artifact out.
+          touch site/.nojekyll
+
+          ls -l site
+
+      - name: Verify the artifact actually runs
+        run: node .github/scripts/check-wasm.js site
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

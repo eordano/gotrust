@@ -30,7 +30,8 @@ pkgs.stdenv.mkDerivation {
 
     mkdir -p $out/share/trustnet-web
     cp main.wasm $out/share/trustnet-web/
-    cp web/index.html web/main.js $out/share/trustnet-web/
+    cp web/index.html web/about.html web/main.js web/style.css \
+      $out/share/trustnet-web/
     # Shipped with the toolchain; must match the Go version that built the
     # module, so it is copied rather than vendored into the repo.
     cp ${pkgs.go}/share/go/lib/wasm/wasm_exec.js $out/share/trustnet-web/
