@@ -19,4 +19,13 @@ buildGoApplication {
   pwd = ./.;
   src = ./.;
   modules = ./gomod2nix.toml;
+
+  # -s -w drop the symbol table and DWARF data, which are dead weight for a
+  # deployed binary and account for most of its size.
+  ldflags = ["-s" "-w"];
+
+  meta = {
+    description = "WebSocket server for the trustnet demo";
+    mainProgram = "server";
+  };
 }

@@ -1,101 +1,140 @@
 package trustnet
 
 import (
+	"errors"
 	"fmt"
 )
 
+// CreateGraph builds a trust graph from a list of assignments.
 func CreateGraph(assignments []TrustAssignment) *Graph {
 	return CreateFromAssignments(assignments)
 }
 
+// DefaultMaxIterations bounds the Appleseed propagation when it fails to
+// settle within the convergence threshold.
+const DefaultMaxIterations = 1000
+
+// Trust runs the Appleseed trust metric (Ziegler & Lausen) from source over
+// the given assignments and returns the trust rank of every reachable node.
+//
+// Energy is injected at source and flows along weighted edges: each node keeps
+// a (1 - spreadingFactor) share as trust and passes the rest on, split in
+// proportion to its outgoing edge weights. The source itself pools nothing and
+// forwards everything. Every newly reached node gains a back-propagating edge
+// to the source, which bounds the energy in circulation and lets the iteration
+// converge.
+//
+// It returns the rankings (excluding source, whose rank is 0 by definition),
+// the graph as mutated by back-propagation, and the number of nodes reached.
 func Trust(source string, trustAssignments []TrustAssignment, initialEnergy, spreadingFactor, threshold float64) (map[string]float64, *Graph, int, error) {
+	return TrustWithLimit(source, trustAssignments, initialEnergy, spreadingFactor, threshold, DefaultMaxIterations)
+}
+
+// TrustWithLimit is Trust with an explicit cap on propagation rounds.
+func TrustWithLimit(source string, trustAssignments []TrustAssignment, initialEnergy, spreadingFactor, threshold float64, maxIterations int) (map[string]float64, *Graph, int, error) {
+	if source == "" {
+		return nil, nil, 0, errors.New("trustnet: source must not be empty")
+	}
+	if initialEnergy <= 0 {
+		return nil, nil, 0, fmt.Errorf("trustnet: initial energy must be positive, got %v", initialEnergy)
+	}
+	if spreadingFactor <= 0 || spreadingFactor > 1 {
+		return nil, nil, 0, fmt.Errorf("trustnet: spreading factor must be in (0, 1], got %v", spreadingFactor)
+	}
+	if threshold < 0 {
+		return nil, nil, 0, fmt.Errorf("trustnet: convergence threshold must not be negative, got %v", threshold)
+	}
+	if maxIterations <= 0 {
+		return nil, nil, 0, fmt.Errorf("trustnet: max iterations must be positive, got %d", maxIterations)
+	}
+
 	graph := CreateGraph(trustAssignments)
-	realSpreadingFactor := spreadingFactor
 
-	// Setup trust graph
-	const PREV, CURR = 0, 1
-	trust := [2]map[string]float64{{}, {}}
-	incoming := [2]map[string]float64{{}, {}}
-	nodes := [2]map[string]bool{{}, {}}
-
-	// Initialize state
-	incoming[PREV][source] = initialEnergy
-	trust[PREV][source] = 0
-	nodes[PREV][source] = true
-
-	// Start Appleseed algorithm
-	for i := 0; i < 1000; i++ {
-		// Make a safe copy of the set
-		for node := range nodes[PREV] {
-			nodes[CURR][node] = true
+	// Total outgoing weight per node, maintained incrementally. Recomputing it
+	// per node per round would add an O(edges) pass to every iteration.
+	totalOut := make(map[string]float64, len(graph.Nodes))
+	for id, node := range graph.Nodes {
+		var total float64
+		for _, edge := range node.OutEdges {
+			total += edge.Weight
 		}
+		totalOut[id] = total
+	}
 
-		// Clear state for new iteration
-		incoming[CURR] = InitialiseObject(nodes[PREV], 0)
+	// order is the propagation frontier in discovery order. Ranging a slice
+	// rather than a set lets nodes be appended mid-round without copying the
+	// node set on every iteration.
+	seen := map[string]bool{source: true}
+	order := []string{source}
 
-		for node := range nodes[PREV] {
-			// Source shall not pool up trust & it shall distribute *all* incoming trust
-			spreadingFactor := realSpreadingFactor
+	trustPrev := map[string]float64{source: 0}
+	trustCurr := make(map[string]float64, len(graph.Nodes)+1)
+	incomingPrev := map[string]float64{source: initialEnergy}
+	incomingCurr := make(map[string]float64, len(graph.Nodes)+1)
+
+	for i := 0; i < maxIterations; i++ {
+		// Swapping at the top of the round (rather than the bottom) keeps the
+		// freshest values in trustCurr on every exit path, so the result does
+		// not depend on whether the loop broke early or ran to the cap.
+		if i > 0 {
+			trustPrev, trustCurr = trustCurr, trustPrev
+			incomingPrev, incomingCurr = incomingCurr, incomingPrev
+		}
+		clear(incomingCurr)
+
+		// Nodes discovered during this round join the frontier in the next.
+		frontier := len(order)
+		for _, node := range order[:frontier] {
+			// The source pools no trust and distributes all of its energy.
+			factor := spreadingFactor
 			if node == source {
-				spreadingFactor = 1
+				factor = 1
 			}
+			trustCurr[node] = trustPrev[node] + (1-factor)*incomingPrev[node]
 
-			// Give `node` a portion of the incoming trust
-			reservedTrust := (1 - spreadingFactor) * incoming[PREV][node]
-			trust[CURR][node] = trust[PREV][node] + reservedTrust
-
-			outEdges := graph.OutEdges(node)
-			totalWeight := 0.0
-			for _, edge := range outEdges {
-				totalWeight += edge.Weight
+			total := totalOut[node]
+			if total == 0 {
+				continue
 			}
-
-			for _, edge := range outEdges {
+			incoming := incomingPrev[node]
+			for _, edge := range graph.Nodes[node].OutEdges {
 				dst := edge.Dst
-				// We have a new node, add it
-				if _, exists := nodes[CURR][dst]; !exists {
-					// Initialize new node
-					nodes[CURR][dst] = true
-					trust[CURR][dst] = 0
-					incoming[CURR][dst] = 0
-					// Add back-propagating edge
-					graph.AddEdge(dst, source, 1.0)
+				if !seen[dst] {
+					seen[dst] = true
+					order = append(order, dst)
+					trustCurr[dst] = 0
+					// Back-propagating edge: returns energy to the source.
+					if existing, ok := graph.GetEdge(dst, source); ok {
+						totalOut[dst] += 1 - existing.Weight
+					} else {
+						totalOut[dst] += 1
+					}
+					graph.AddEdge(dst, source, 1)
 				}
-
-				weightedIncoming := incoming[PREV][node] * (edge.Weight / totalWeight)
-				incoming[CURR][dst] += weightedIncoming * spreadingFactor
+				incomingCurr[dst] += incoming * (edge.Weight / total) * factor
 			}
 		}
 
 		if i > 1 {
-			maxDelta := 0.0
-			for y := range nodes[CURR] {
-				// Check if anyone in the trust graph has changed significantly this iteration
-				currMax := trust[CURR][y]
-				prevMax := trust[PREV][y]
-				delta := currMax - prevMax
-				if delta > maxDelta {
+			var maxDelta float64
+			for _, node := range order {
+				if delta := trustCurr[node] - trustPrev[node]; delta > maxDelta {
 					maxDelta = delta
 				}
 			}
-			// If nobody changed significantly, terminate iteration
 			if maxDelta <= threshold {
-				fmt.Printf("convergence took %d iterations\n", i)
 				break
 			}
 		}
+	}
 
-		// Prepare for next iteration
-		trust[PREV] = Dupe(trust[CURR])
-		incoming[PREV] = Dupe(incoming[CURR])
-		nodes[PREV] = make(map[string]bool)
-		for node := range nodes[CURR] {
-			nodes[PREV][node] = true
+	reached := len(trustCurr)
+	rankings := make(map[string]float64, reached)
+	for id, rank := range trustCurr {
+		if id != source { // the source's own rank is 0 by definition
+			rankings[id] = rank
 		}
 	}
 
-	rankings := Dupe(trust[CURR])
-	delete(rankings, source) // source will by definition always be 0; it is unnecessary
-
-	return rankings, graph, len(trust[CURR]), nil
+	return rankings, graph, reached, nil
 }

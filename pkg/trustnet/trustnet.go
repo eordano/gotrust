@@ -1,42 +1,71 @@
 package trustnet
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 )
 
+// Defaults applied to zero-valued TrustNetOpts fields.
+const (
+	DefaultInitialEnergy   = 1.0
+	DefaultSpreadingFactor = 0.85
+	DefaultConvergence     = 0.0001
+)
+
 // NewTrustNet creates a new TrustNet instance
 func NewTrustNet(opts TrustNetOpts) *TrustNet {
+	if opts.InitialEnergy == 0 {
+		opts.InitialEnergy = DefaultInitialEnergy
+	}
+	if opts.SpreadingFactor == 0 {
+		opts.SpreadingFactor = DefaultSpreadingFactor
+	}
+	if opts.Convergence == 0 {
+		opts.Convergence = DefaultConvergence
+	}
+	if opts.MaxIterations == 0 {
+		opts.MaxIterations = DefaultMaxIterations
+	}
 	return &TrustNet{
 		Rankings:       make(map[string]float64),
 		IsFirstOrder:   true,
 		TrustThreshold: opts.Threshold,
+		opts:           opts,
 	}
 }
 
 // Load initializes the TrustNet with the given data
 func (tn *TrustNet) Load(rootID string, assignments []TrustAssignment, distrusted []string) error {
+	if rootID == "" {
+		return errors.New("trustnet: root id must not be empty")
+	}
 	tn.RootID = rootID
 
 	// Filter out distrusted nodes
 	trustAssignments := filterDistrustAssignments(assignments, distrusted)
 
-	tn.IsFirstOrder = isFirstOrderGraph(rootID, trustAssignments)
+	// One graph serves the first-order test, the first-order rankings, and the
+	// GetMostTrusted queries. Trust() deliberately builds its own copy, since
+	// it mutates the graph with back-propagating edges.
 	tn.Graph = CreateFromAssignments(trustAssignments)
+	tn.IsFirstOrder = graphIsFirstOrder(tn.Graph, rootID)
 
 	if tn.IsFirstOrder {
-		tn.Rankings = firstOrderRankings(rootID, trustAssignments)
+		tn.Rankings = EdgesToRankedForm(tn.Graph.OutEdges(rootID))
 		return nil
 	}
 
-	// Replace placeholder with Appleseed algorithm
-	initialEnergy := 1.0    // You might want to make this configurable
-	spreadingFactor := 0.85 // You might want to make this configurable
-	threshold := 0.0001     // You might want to make this configurable
-
-	rankings, _, _, err := Trust(rootID, trustAssignments, initialEnergy, spreadingFactor, threshold)
+	rankings, _, _, err := TrustWithLimit(
+		rootID,
+		trustAssignments,
+		tn.opts.InitialEnergy,
+		tn.opts.SpreadingFactor,
+		tn.opts.Convergence,
+		tn.opts.MaxIterations,
+	)
 	if err != nil {
-		return fmt.Errorf("error running Appleseed algorithm: %v", err)
+		return fmt.Errorf("trustnet: running Appleseed: %w", err)
 	}
 
 	tn.Rankings = rankings
@@ -57,7 +86,7 @@ func (tn *TrustNet) GetRankings() map[string]float64 {
 	if tn.Rankings == nil {
 		return nil
 	}
-	nonzeroRankings := make(map[string]float64)
+	nonzeroRankings := make(map[string]float64, len(tn.Rankings))
 	for key, rank := range tn.Rankings {
 		if rank > 0 {
 			nonzeroRankings[key] = rank
@@ -71,7 +100,8 @@ func (tn *TrustNet) GetAllTrusted() []string {
 	if tn.Rankings == nil {
 		return nil
 	}
-	trusted := []string{tn.RootID}
+	trusted := make([]string, 1, len(tn.Rankings)+1)
+	trusted[0] = tn.RootID
 	for id, rank := range tn.Rankings {
 		if rank > 0 {
 			trusted = append(trusted, id)
@@ -81,42 +111,58 @@ func (tn *TrustNet) GetAllTrusted() []string {
 }
 
 func (tn *TrustNet) highOnlyStrategy() []string {
-	highTrustEdges := tn.getHighTrustEdges()
 	firstOrderEdges := tn.Graph.OutEdges(tn.RootID)
 
-	if len(highTrustEdges) == 0 {
-		return getFirstOrderNodes(firstOrderEdges)
-	} else if tn.IsFirstOrder {
+	if tn.IsFirstOrder || !tn.hasHighTrustEdge() {
 		return getFirstOrderNodes(firstOrderEdges)
 	}
 
 	result := naiveHighTrustStrategy(tn.Rankings)
-	missingFirstOrderNodes := getMissingFirstOrderNodes(result, firstOrderEdges)
-
-	for _, node := range missingFirstOrderNodes {
-		result[node] = tn.Rankings[node]
+	// Direct trust from the root always counts, even when clustering placed
+	// the node in a lower group.
+	for _, edge := range firstOrderEdges {
+		if _, exists := result[edge.Dst]; !exists {
+			result[edge.Dst] = tn.Rankings[edge.Dst]
+		}
 	}
 
 	return getSortedKeys(result)
 }
 
 func filterDistrustAssignments(assignments []TrustAssignment, distrusted []string) []TrustAssignment {
-	var filtered []TrustAssignment
+	if len(distrusted) == 0 {
+		return assignments
+	}
+	// A set keeps the filter O(n + m) rather than O(n*m).
+	blocked := make(map[string]struct{}, len(distrusted))
+	for _, id := range distrusted {
+		blocked[id] = struct{}{}
+	}
+
+	filtered := make([]TrustAssignment, 0, len(assignments))
 	for _, a := range assignments {
-		if !contains(distrusted, a.Src) && !contains(distrusted, a.Dst) {
-			filtered = append(filtered, a)
+		if _, ok := blocked[a.Src]; ok {
+			continue
 		}
+		if _, ok := blocked[a.Dst]; ok {
+			continue
+		}
+		filtered = append(filtered, a)
 	}
 	return filtered
 }
 
+// isFirstOrderGraph reports whether assignments reduce to direct edges from
+// root. Callers that already hold a graph should use graphIsFirstOrder.
 func isFirstOrderGraph(root string, assignments []TrustAssignment) bool {
-	g := CreateFromAssignments(assignments)
-	outgoingNodes := getFirstOrderNodes(g.OutEdges(root))
+	return graphIsFirstOrder(CreateFromAssignments(assignments), root)
+}
 
-	for _, node := range outgoingNodes {
-		edges := g.OutEdges(node)
-		for _, edge := range edges {
+// graphIsFirstOrder reports whether the graph reduces to direct edges from
+// root, i.e. nobody the root trusts extends trust onward to anyone else.
+func graphIsFirstOrder(g *Graph, root string) bool {
+	for _, node := range getFirstOrderNodes(g.OutEdges(root)) {
+		for _, edge := range g.OutEdges(node) {
 			if edge.Weight > 0 && edge.Dst != root {
 				return false
 			}
@@ -125,40 +171,17 @@ func isFirstOrderGraph(root string, assignments []TrustAssignment) bool {
 	return true
 }
 
-func firstOrderRankings(rootID string, assignments []TrustAssignment) map[string]float64 {
-	g := CreateFromAssignments(assignments)
-	outEdges := g.OutEdges(rootID)
-	edges := make([]*Edge, len(outEdges))
-	for i, e := range outEdges {
-		edges[i] = e // outEdges already contains pointers, so no need to take the address
-	}
-	return EdgesToRankedForm(edges)
-}
-
-func placeholderAppleseed(rootID string, assignments []TrustAssignment) map[string]float64 {
-	// This is a placeholder implementation
-	// TODO: Implement the actual Appleseed algorithm
-	rankings := make(map[string]float64)
-	for _, a := range assignments {
-		if a.Src == rootID {
-			rankings[a.Dst] = a.Weight
-		}
-	}
-	return rankings
-}
-
-func (tn *TrustNet) getHighTrustEdges() []*Edge {
-	var highTrustEdges []*Edge
+func (tn *TrustNet) hasHighTrustEdge() bool {
 	for _, edge := range tn.Graph.OutEdges(tn.RootID) {
 		if edge.Weight >= tn.TrustThreshold {
-			highTrustEdges = append(highTrustEdges, edge)
+			return true
 		}
 	}
-	return highTrustEdges
+	return false
 }
 
 func getFirstOrderNodes(edges []*Edge) []string {
-	var nodes []string
+	nodes := make([]string, 0, len(edges))
 	for _, edge := range edges {
 		if edge.Weight > 0 {
 			nodes = append(nodes, edge.Dst)
@@ -167,45 +190,25 @@ func getFirstOrderNodes(edges []*Edge) []string {
 	return nodes
 }
 
-func getMissingFirstOrderNodes(result map[string]float64, firstOrderEdges []*Edge) []string {
-	var missing []string
-	for _, edge := range firstOrderEdges {
-		if _, exists := result[edge.Dst]; !exists {
-			missing = append(missing, edge.Dst)
-		}
-	}
-	return missing
-}
-
+// getSortedKeys returns the keys of m ordered by descending rank, breaking
+// ties on the key so the result is stable across runs.
 func getSortedKeys(m map[string]float64) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
+	ranked := make([]rankedID, 0, len(m))
+	for id, rank := range m {
+		ranked = append(ranked, rankedID{id: id, rank: rank})
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		return m[keys[i]] > m[keys[j]]
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].rank != ranked[j].rank {
+			return ranked[i].rank > ranked[j].rank
+		}
+		return ranked[i].id < ranked[j].id
 	})
-	return keys
-}
 
-func getSortedRankings(rankings map[string]float64) []struct {
-	Key   string
-	Value float64
-} {
-	var sorted []struct {
-		Key   string
-		Value float64
+	keys := make([]string, len(ranked))
+	for i, r := range ranked {
+		keys[i] = r.id
 	}
-	for k, v := range rankings {
-		sorted = append(sorted, struct {
-			Key   string
-			Value float64
-		}{k, v})
-	}
-	sort.Slice(sorted, func(i, j int) bool {
-		return sorted[i].Value > sorted[j].Value
-	})
-	return sorted
+	return keys
 }
 
 func contains(slice []string, item string) bool {

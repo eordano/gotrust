@@ -7,11 +7,26 @@ type TrustNet struct {
 	Graph          *Graph
 	IsFirstOrder   bool
 	TrustThreshold float64
+
+	opts TrustNetOpts
 }
 
-// TrustNetOpts represents options for creating a new TrustNet
+// TrustNetOpts represents options for creating a new TrustNet.
+// Zero-valued fields fall back to the Default* constants.
 type TrustNetOpts struct {
+	// Threshold is the edge weight at or above which a first-order edge
+	// counts as high trust.
 	Threshold float64
+	// InitialEnergy is the trust injected at the root before propagation.
+	InitialEnergy float64
+	// SpreadingFactor is the share of incoming trust a node passes on
+	// rather than retains. Must be in (0, 1].
+	SpreadingFactor float64
+	// Convergence is the maximum per-node change below which propagation
+	// is considered settled.
+	Convergence float64
+	// MaxIterations caps the propagation rounds.
+	MaxIterations int
 }
 
 // Graph represents a trust graph

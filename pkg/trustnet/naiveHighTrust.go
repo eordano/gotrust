@@ -1,138 +1,131 @@
 package trustnet
 
 import (
-	"fmt"
 	"math"
 	"sort"
-	"time"
 )
 
+// rankedID pairs a participant with its trust rank so that clustering can
+// carry identity along with the value. Clustering bare floats would force a
+// value -> id reverse lookup afterwards, which is both quadratic and lossy
+// whenever two participants land on near-identical ranks.
+type rankedID struct {
+	id   string
+	rank float64
+}
+
+// naiveHighTrustStrategy keeps the participants in the top two clusters of a
+// 1-D optimal partition of the rankings.
+//
+// A synthetic zero-rank sentinel is added before clustering: without it a set
+// of uniformly high ranks has no low group to contrast against, and the split
+// degenerates. The sentinel carries an empty id and is dropped on the way out.
 func naiveHighTrustStrategy(rankings map[string]float64) map[string]float64 {
-	// Add a sentinel with a ranking of 0
-	sentinel := fmt.Sprintf("sentinel-%d", time.Now().UnixNano())
-	tweakedRankings := make(map[string]float64)
-	for k, v := range rankings {
-		tweakedRankings[k] = v
-	}
-	tweakedRankings[sentinel] = 0
-
-	groups := getBreaks(tweakedRankings, 3)
-
-	// Filter out sentinel and participants with no trust
-	groups[0] = filter(groups[0], func(v float64) bool {
-		return v > 0
-	})
-
-	// Merge the two highest groups
-	highestGroup := append(groups[len(groups)-1], groups[len(groups)-2]...)
-
-	result := make(map[string]float64)
-	rankingsCopy := make(map[string]float64)
-	for k, v := range rankings {
-		rankingsCopy[k] = v
+	if len(rankings) == 0 {
+		return map[string]float64{}
 	}
 
-	for _, rank := range highestGroup {
-		id := rank2id(rank, rankingsCopy)
-		if id != "" {
-			result[id] = rank
-			delete(rankingsCopy, id)
+	ranked := make([]rankedID, 0, len(rankings)+1)
+	for id, rank := range rankings {
+		ranked = append(ranked, rankedID{id: id, rank: rank})
+	}
+	ranked = append(ranked, rankedID{rank: 0}) // sentinel
+
+	groups := getBreaks(ranked, 3)
+	if len(groups) == 0 {
+		return map[string]float64{}
+	}
+
+	// Merge the two highest groups. The sentinel and any zero-trust
+	// participants sort into the lowest group, which is discarded.
+	highest := groups[len(groups)-1]
+	if len(groups) > 1 {
+		lower := groups[len(groups)-2]
+		merged := make([]rankedID, 0, len(highest)+len(lower))
+		highest = append(append(merged, highest...), lower...)
+	}
+
+	result := make(map[string]float64, len(highest))
+	for _, r := range highest {
+		if r.id != "" && r.rank > 0 {
+			result[r.id] = r.rank
 		}
 	}
-
 	return result
 }
 
-func getBreaks(rankings map[string]float64, k int) [][]float64 {
-	scores := make([]float64, 0, len(rankings))
-	for _, v := range rankings {
-		scores = append(scores, v)
+func getBreaks(ranked []rankedID, k int) [][]rankedID {
+	if len(ranked) < k {
+		k = len(ranked)
 	}
-
-	if len(scores) < k {
-		k = len(scores)
-	}
-
-	return ckmeans(scores, k)
+	return ckmeans(ranked, k)
 }
 
-func ckmeans(x []float64, k int) [][]float64 {
-	n := len(x)
+// ckmeans partitions ranked into k contiguous clusters minimising the total
+// within-cluster sum of squared deviations — the exact 1-D k-means / Jenks
+// natural-breaks solution, via dynamic programming.
+//
+// Prefix sums reduce the sum of squared deviations of any range to O(1)
+// arithmetic, so the DP costs O(k*n^2) instead of the O(k*n^3) that
+// recomputing each range from scratch would cost.
+func ckmeans(ranked []rankedID, k int) [][]rankedID {
+	n := len(ranked)
 	if n == 0 {
 		return nil
 	}
 	if k <= 1 {
-		return [][]float64{x}
+		return [][]rankedID{ranked}
 	}
 	if k > n {
 		k = n
 	}
 
-	sort.Float64s(x)
+	sort.Slice(ranked, func(i, j int) bool { return ranked[i].rank < ranked[j].rank })
 
-	mat := make([][]float64, k)
-	for i := range mat {
-		mat[i] = make([]float64, n)
+	sum := make([]float64, n+1)
+	sumSq := make([]float64, n+1)
+	for i, r := range ranked {
+		sum[i+1] = sum[i] + r.rank
+		sumSq[i+1] = sumSq[i] + r.rank*r.rank
 	}
-	d := make([][]int, k)
-	for i := range d {
-		d[i] = make([]int, n)
+	// ssq returns the sum of squared deviations of ranked[start : end+1].
+	ssq := func(start, end int) float64 {
+		s := sum[end+1] - sum[start]
+		sq := sumSq[end+1] - sumSq[start]
+		return sq - s*s/float64(end-start+1)
+	}
+
+	cost := make([][]float64, k)
+	split := make([][]int, k)
+	for j := range cost {
+		cost[j] = make([]float64, n)
+		split[j] = make([]int, n)
 	}
 
 	for i := 0; i < n; i++ {
-		mat[0][i] = ssq(x, 0, i)
-		d[0][i] = 0
+		cost[0][i] = ssq(0, i)
 	}
-
 	for j := 1; j < k; j++ {
 		for i := j; i < n; i++ {
-			mat[j][i] = math.Inf(1)
-			for h := 0; h < i; h++ {
-				v := mat[j-1][h] + ssq(x, h+1, i)
-				if v < mat[j][i] {
-					mat[j][i] = v
-					d[j][i] = h
+			cost[j][i] = math.Inf(1)
+			// h is the last index of cluster j-1, so it needs at least j
+			// elements behind it to fill the j preceding clusters.
+			for h := j - 1; h < i; h++ {
+				if v := cost[j-1][h] + ssq(h+1, i); v < cost[j][i] {
+					cost[j][i] = v
+					split[j][i] = h
 				}
 			}
 		}
 	}
 
-	clusters := make([][]float64, k)
-	for j := k - 1; j >= 0; j-- {
-		id := d[j][n-1]
-		clusters[j] = x[id+1 : n]
-		n = id + 1
+	clusters := make([][]rankedID, k)
+	end := n
+	for j := k - 1; j > 0; j-- {
+		h := split[j][end-1]
+		clusters[j] = ranked[h+1 : end]
+		end = h + 1
 	}
-
+	clusters[0] = ranked[:end]
 	return clusters
-}
-
-func ssq(x []float64, start, end int) float64 {
-	sum := 0.0
-	sumSq := 0.0
-	for i := start; i <= end; i++ {
-		sum += x[i]
-		sumSq += x[i] * x[i]
-	}
-	n := float64(end - start + 1)
-	return sumSq - sum*sum/n
-}
-
-func filter(slice []float64, f func(float64) bool) []float64 {
-	var result []float64
-	for _, v := range slice {
-		if f(v) {
-			result = append(result, v)
-		}
-	}
-	return result
-}
-
-func rank2id(rank float64, rankings map[string]float64) string {
-	for id, r := range rankings {
-		if math.Abs(r-rank) < 0.005 {
-			return id
-		}
-	}
-	return ""
 }
